@@ -436,10 +436,49 @@ def make_map(tab: pd.DataFrame, st: pd.DataFrame, p: Period, partial: bool, path
 
 # ───────────────────────────── web ─────────────────────────────
 
-CSS = ("body{font:15px/1.5 system-ui,sans-serif;max-width:1000px;margin:20px auto;padding:0 12px}"
-       "table{border-collapse:collapse;margin:8px 0}td,th{border:1px solid #ccc;padding:3px 8px;"
-       "text-align:right}th{background:#f3f3f3}td:first-child,th:first-child{text-align:left}"
-       "a{margin-right:10px}")
+CSS = """
+:root{color-scheme:light dark;--bg:#f6f8fb;--card:#fff;--fg:#17202a;--muted:#5b6b7a;--line:#d7dee6;--accent:#1565c0}
+@media (prefers-color-scheme:dark){:root{--bg:#0e141b;--card:#16202b;--fg:#e8eef4;--muted:#9db0c0;--line:#2a3948;--accent:#64b5f6}}
+*{box-sizing:border-box}body{font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--fg);max-width:1080px;margin:0 auto;padding:20px 14px 40px}
+h1{font-size:1.55rem;margin:.2em 0}h2{margin-top:1.6em;border-bottom:2px solid var(--accent);padding-bottom:.2em}
+a{color:var(--accent);margin-right:10px}.muted{color:var(--muted)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin:16px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
+.card .v{font-size:1.7rem;font-weight:700}.card .l{color:var(--muted);font-size:.85rem}
+table{border-collapse:collapse;margin:8px 0;background:var(--card);width:100%}
+td,th{border:1px solid var(--line);padding:5px 9px;text-align:right}th{background:var(--bg)}
+td:first-child,th:first-child{text-align:left}
+.bar-row{display:grid;grid-template-columns:minmax(120px,220px) 1fr 70px;gap:10px;align-items:center;margin:4px 0}
+.bar{background:var(--line);border-radius:6px;height:18px;overflow:hidden}.bar i{display:block;height:100%;background:linear-gradient(90deg,#4fc3f7,#1565c0)}
+iframe.map{width:100%;height:520px;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+@media (max-width:640px){.bar-row{grid-template-columns:110px 1fr 60px}iframe.map{height:380px}table{font-size:.9rem}}
+"""
+
+def bar_chart(rows, unit="mm"):
+    """rows: [(label, value)] -> vodorovné stĺpce v čistom HTML/CSS."""
+    mx = max((v for _, v in rows), default=0) or 1
+    out = []
+    for label, v in rows:
+        out.append(f'<div class="bar-row"><span>{label}</span>'
+                   f'<span class="bar"><i style="width:{v / mx * 100:.1f}%"></i></span>'
+                   f'<b>{v:.1f} {unit}</b></div>')
+    return "".join(out)
+
+
+def daily_svg(nat, days=30):
+    """SVG stĺpcový graf denného priemeru za posledných N dní."""
+    s = nat.tail(days)
+    if s.empty:
+        return ""
+    w, h, mx = 960, 220, max(s.max(), 0.1)
+    bw = w / len(s)
+    bars = "".join(
+        f'<rect x="{i * bw + 1:.1f}" y="{h - v / mx * (h - 30):.1f}" width="{bw - 2:.1f}" '
+        f'height="{v / mx * (h - 30):.1f}" fill="#1565c0"><title>{d}: {v:.2f} mm</title></rect>'
+        for i, (d, v) in enumerate(s.items()))
+    return (f'<h3>Denný priemer SR – posledných {len(s)} dní (max {mx:.1f} mm)</h3>'
+            f'<svg viewBox="0 0 {w} {h}" style="width:100%;height:auto;background:var(--card);'
+            f'border:1px solid var(--line);border-radius:12px">{bars}</svg>')
 
 
 def html_table(df: pd.DataFrame, **kw) -> str:
@@ -467,8 +506,16 @@ def build_site() -> None:
                              "počet staníc": tab.count()})
         top = tab["24h"].dropna().nlargest(10).round(1).to_frame("24h (mm)")
         top.insert(0, "stanica", [names.get(i, i) for i in top.index])
+        cards = "".join(
+            f'<div class="card"><div class="v">{summ.loc[w, "max (mm)"]:.1f} mm</div>'
+            f'<div class="l">max {w} – {summ.loc[w, "stanica s max"]}</div></div>'
+            for w in ("1h", "24h") if w in summ.index)
+        cards += (f'<div class="card"><div class="v">{summ.loc["24h", "priemer (mm)"]:.1f} mm</div>'
+                  f'<div class="l">priemer SR 24 h ({int(summ.loc["24h", "počet staníc"])} staníc)</div></div>')
         parts += [f"<h2>Krátkodobé (k {last.tz_convert(TZ):%d.%m.%Y %H:%M})</h2>",
+                  f'<div class="cards">{cards}</div>',
                   html_table(summ), "<h3>Top 10 staníc – 24 h</h3>",
+                  bar_chart(list(zip(top["stanica"], top["24h (mm)"]))),
                   html_table(top.reset_index(drop=True), index=False),
                   '<p><a href="data/short_term.csv">short_term.csv</a></p>']
 
@@ -508,13 +555,16 @@ def build_site() -> None:
         parts.append("<h2>Dlhodobé (mesiace, roky)</h2>")
         if summaries:
             parts.append(html_table(pd.DataFrame(summaries), index=False))
+        parts.append(daily_svg(nat))
         parts.append('<p><a href="data/national_daily_mean.csv">priemer SR po dňoch (CSV)</a></p>')
     parts.append("<h2>Mapy</h2>")
+    if links.get("day"):
+        parts.append(f'<iframe class="map" src="{links["day"][0][1]}" title="Mapa zrážok"></iframe>')
     for k, lab in KIND_SK.items():
         if links[k]:
             parts.append(f"<p><b>{lab}:</b> " + " ".join(f'<a href="{u}">{l}</a>' for l, u in links[k]) + "</p>")
     (SITE / "index.html").write_text(
-        f'<!doctype html><html lang="sk"><meta charset="utf-8"><title>SHMÚ zrážky</title>'
+        f'<!doctype html><html lang="sk"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SHMÚ zrážky</title>'
         f"<style>{CSS}</style>" + "\n".join(parts), encoding="utf-8")
     print(f"[build] hotovo -> {SITE}/")
 
