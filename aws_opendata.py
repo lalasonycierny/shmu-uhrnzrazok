@@ -17,6 +17,7 @@ APS2/AHS na open data serveri nie je, preto scraping zostáva doplnkom.
 from __future__ import annotations
 
 import html
+import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -90,9 +91,14 @@ def collect_aws(hours_back_first_run: int = 24, max_lookback_hours: int = 72) ->
         times.append(t)
         t += timedelta(minutes=5)
     rows: dict[tuple[str, int], dict] = {}
+    weather: dict[int, dict] = {}
     with ThreadPoolExecutor(max_workers=8) as ex:
         for data in ex.map(_fetch_file, times):
             for rec in data:
+                if int(rec["ind_kli"]) in WEATHER_STATIONS:
+                    prev = weather.get(int(rec["ind_kli"]))
+                    if prev is None or rec["minuta"] > prev["minuta"]:
+                        weather[int(rec["ind_kli"])] = rec
                 if rec.get("zra_uhrn") is None and rec.get("zra_trv") is None:
                     continue
                 key = (rec["minuta"], int(rec["ind_kli"]))
@@ -116,7 +122,51 @@ def collect_aws(hours_back_first_run: int = 24, max_lookback_hours: int = 72) ->
         merged.to_csv(path, index=False)
     print(f"[aws] stiahnutých {len(times)} súborov, nových riadkov: {added}, "
           f"posledná minúta: {new['minuta_utc'].max()} UTC")
+    try:
+        write_weather_json(weather)
+    except Exception as e:  # počasie pre dashboard nesmie zhodiť zber zrážok
+        print(f"::warning::pocasie-ba.json sa nepodarilo zapísať: {e}")
     return added
+
+
+# Stanice pre kartu počasia v dashboarde. Mlynská dolina (11810) v open
+# dátach chýba, najbližšia dostupná k Dúbravke je Koliba, záloha letisko.
+WEATHER_STATIONS = {11813: "Bratislava - Koliba", 11816: "Bratislava - letisko"}
+
+
+def write_weather_json(weather: dict[int, dict]) -> None:
+    """Zapíše data/pocasie-ba.json s posledným meraním bratislavských staníc."""
+    if not weather:
+        return
+    df = load_aws(hours=2)
+    stations = []
+    for ind, name in WEATHER_STATIONS.items():
+        rec = weather.get(ind)
+        if rec is None:
+            continue
+        last = pd.Timestamp(rec["minuta"], tz="UTC")
+        grp = df[(df["ind_kli"] == ind) &
+                 (df["minuta_utc"] > last - pd.Timedelta(minutes=60)) &
+                 (df["minuta_utc"] <= last)]
+        stations.append({
+            "ind_kli": ind, "stanica": name,
+            "cas_utc": rec["minuta"],
+            "cas": last.tz_convert(TZ).strftime("%d.%m.%Y %H:%M"),
+            "teplota": rec.get("t"), "vlhkost": rec.get("vlh_rel"),
+            "tlak": rec.get("tlak"),
+            "vietor": rec.get("vie_pr_rych"), "narazy": rec.get("vie_max_rych"),
+            "smer_vetra": rec.get("vie_pr_smer"),
+            "zrazky_1h": round(float(grp["zra_uhrn"].sum()), 2) if len(grp) >= 48 else None,
+            "sneh_cm": rec.get("sneh_pokr"), "dohladnost_m": rec.get("dohl"),
+        })
+    if not stations:
+        return
+    out = {"zdroj": "SHMÚ open data (CC BY 4.0), opendata.shmu.sk",
+           "stanice": stations}
+    path = ROOT / "data" / "pocasie-ba.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"[aws] pocasie-ba.json: {len(stations)} staníc")
 
 
 def load_aws(hours: int = 25) -> pd.DataFrame:
