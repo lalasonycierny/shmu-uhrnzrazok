@@ -25,3 +25,13 @@ Bez GitHub Actions (vlastný server): `10 * * * * cd /cesta/k/repo && python col
 * Mesačné/ročné štatistiky len z úplných období (≥ 90 % dní). Mokrý deň ≥ 1 mm, mokrá hodina ≥ 0,1 mm.
 
 Čas v dátach je UTC (`obs_time`), SHMÚ zverejňuje lokálny čas (Europe/Bratislava).
+
+## Hybridný zber z open dát (od 24. 12. 2026)
+
+Popri scrapovaní stránky sa sťahujú minútové dáta automatických staníc
+z [opendata.shmu.sk](https://opendata.shmu.sk) (SHMÚ open data, CC BY 4.0):
+`aws_opendata.py` ukladá `data/aws1min/YYYY-MM-DD.csv`
+(minuta_utc, ind_kli, zra_uhrn, zra_trv) a na stránke zobrazuje okná
+10 min / 1 h / 3 h / 6 h / 12 h / 24 h a intenzitu dažďa pre ~94 AWS
+staníc. Hustá sieť APS2/AHS na open data serveri nie je, preto scraping
+page=838 zostáva ako doplnok. Ak jeden zdroj zlyhá, beh pokračuje s druhým.

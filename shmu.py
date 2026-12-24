@@ -26,6 +26,8 @@ from pathlib import Path
 
 import pandas as pd
 import requests
+
+import aws_opendata
 from bs4 import BeautifulSoup
 
 URL = "https://www.shmu.sk/sk/?page=838"
@@ -519,6 +521,14 @@ def build_site() -> None:
                   html_table(top.reset_index(drop=True), index=False),
                   '<p><a href="data/short_term.csv">short_term.csv</a></p>']
 
+    # minútové AWS dáta z open dát (hybridný zber)
+    try:
+        aws_html = aws_opendata.html_section(names.to_dict(), SITE)
+        if aws_html:
+            parts.append(aws_html)
+    except Exception as e:
+        print(f"::warning::AWS sekcia sa nepodarila: {e}", file=sys.stderr)
+
     # dlhodobé + mapy
     plist = periods(today)
     daily = load_daily(min(p.start for p in plist), today)
@@ -584,7 +594,14 @@ def main() -> None:
     ap.add_argument("--limit", type=int, default=150, help="max. volaní geokódovania za beh")
     a = ap.parse_args()
     if a.cmd in ("collect", "run"):
-        collect()
+        try:
+            collect()
+        except Exception as e:
+            print(f"::warning::zber zo stránky SHMÚ zlyhal: {e}", file=sys.stderr)
+        try:
+            aws_opendata.collect_aws()
+        except Exception as e:
+            print(f"::warning::zber z open dát zlyhal: {e}", file=sys.stderr)
     if a.cmd in ("geocode", "run"):
         geocode(a.limit)
     if a.cmd == "rebuild":
