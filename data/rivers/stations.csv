@@ -1,0 +1,25 @@
+station_id,stanica,tok,oblast,lat,lon,pa1_cm,pa2_cm,pa3_cm,url
+5140,Bratislava,Dunaj,Horný Dunaj,48.13971,17.10819,650.0,750.0,850.0,https://www.shmu.sk/sk/?page=765&station_id=5140
+6849,Komárno,Dunaj,Dolný Dunaj,47.75426,18.12775,600.0,640.0,710.0,https://www.shmu.sk/sk/?page=765&station_id=6849
+5085,Záhorská Ves,Morava,Dolná Morava,48.38219,16.84625,430.0,490.0,550.0,https://www.shmu.sk/sk/?page=765&station_id=5085
+5550,Liptovský Mikuláš,Váh,Horný Váh,49.08637,19.60351,220.0,280.0,320.0,https://www.shmu.sk/sk/?page=765&station_id=5550
+5848,Oravský Podzámok,Orava,Orava,49.26026,19.36137,220.0,280.0,320.0,https://www.shmu.sk/sk/?page=765&station_id=5848
+6180,Čadca,Kysuca,Kysuce,49.43904,18.79498,140.0,180.0,240.0,https://www.shmu.sk/sk/?page=765&station_id=6180
+6480,Šaľa,Váh,Dolný Váh,48.15961,17.8852,550.0,650.0,800.0,https://www.shmu.sk/sk/?page=765&station_id=6480
+6772,Nové Zámky,Nitra,Dolná Nitra,47.97855,18.17431,450.0,500.0,550.0,https://www.shmu.sk/sk/?page=765&station_id=6772
+7160,Banská Bystrica,Hron,Horný Hron,48.73109,19.14037,220.0,270.0,310.0,https://www.shmu.sk/sk/?page=765&station_id=7160
+7335,Kamenín,Hron,Dolný Hron,47.88162,18.65983,330.0,400.0,470.0,https://www.shmu.sk/sk/?page=765&station_id=7335
+7540,Slovenské Ďarmoty,Ipeľ,Horný Ipeľ,48.08716,19.29762,470.0,550.0,600.0,https://www.shmu.sk/sk/?page=765&station_id=7540
+7752,Bretka,Slaná,Slaná,48.48859,20.34966,200.0,250.0,300.0,https://www.shmu.sk/sk/?page=765&station_id=7752
+8065,Poprad – Matejovce I,Poprad,Poprad,49.08135,20.33346,120.0,170.0,220.0,https://www.shmu.sk/sk/?page=765&station_id=8065
+8510,Margecany,Hornád,Hornád,48.90984,20.97211,500.0,600.0,650.0,https://www.shmu.sk/sk/?page=765&station_id=8510
+8705,Košice,Hornád,Hornád,48.73895,21.26183,200.0,300.0,400.0,https://www.shmu.sk/sk/?page=765&station_id=8705
+9020,Turňa nad Bodvou,Bodva,Bodva,48.59338,20.89307,200.0,250.0,300.0,https://www.shmu.sk/sk/?page=765&station_id=9020
+9230,Humenné,Laborec,Laborec,48.92831,21.91248,250.0,300.0,400.0,https://www.shmu.sk/sk/?page=765&station_id=9230
+9410,Veľké Kapušany,Latorica,Bodrog,48.50043,22.05162,550.0,600.0,750.0,https://www.shmu.sk/sk/?page=765&station_id=9410
+9580,Svidník,Ondava,Ondava,49.30279,21.56857,200.0,250.0,300.0,https://www.shmu.sk/sk/?page=765&station_id=9580
+9600,Stropkov,Ondava,Ondava,49.20805,21.64295,220.0,250.0,280.0,https://www.shmu.sk/sk/?page=765&station_id=9600
+9603,Miňovce,Ondava,Ondava,49.14387,21.65129,320.0,400.0,500.0,https://www.shmu.sk/sk/?page=765&station_id=9603
+9633,Hencovce,Ondava,Ondava,48.88798,21.73898,550.0,650.0,700.0,https://www.shmu.sk/sk/?page=765&station_id=9633
+9650,Horovce,Ondava,Bodrog,48.70193,21.77694,350.0,400.0,500.0,https://www.shmu.sk/sk/?page=765&station_id=9650
+9670,Streda nad Bodrogom,Bodrog,Bodrog,48.39582,21.75003,650.0,700.0,850.0,https://www.shmu.sk/sk/?page=765&station_id=9670

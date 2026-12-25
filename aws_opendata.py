@@ -9,8 +9,12 @@ porovnaním 1 h úhrnu stanice Bratislava-Koliba s page=838:
 open dáta 0,63 mm vs. stránka 0,6 mm pre tú istú hodinu; metadáta
 uvádzajú SEC, hodnoty však sedia na UTC).
 
-Ukladá sa len zrážkový úhrn a trvanie za minútu:
+Ukladá sa zrážkový úhrn a trvanie za minútu:
   data/aws1min/YYYY-MM-DD.csv   minuta_utc,ind_kli,zra_uhrn,zra_trv
+Pre vybrané AWS stanice pri riekach sa navyše ukladajú hodinové priemery
+teploty, vlhkosti, vetra, tlaku, globálneho žiarenia, slnečného svitu,
+snehu a pôdnej vlhkosti/teploty pre výpočet PET (FAO-56):
+  data/rivers/met_hourly/YYYY-MM.csv
 Existujúca história zo scrapovania page=838 sa nemení; hustá sieť
 APS2/AHS na open data serveri nie je, preto scraping zostáva doplnkom.
 """
@@ -35,6 +39,16 @@ AWS_DIR = ROOT / "data" / "aws1min"
 COLS = ["minuta_utc", "ind_kli", "zra_uhrn", "zra_trv"]
 WINDOWS_MIN = [10, 60, 180, 360, 720, 1440]
 WINDOW_LABELS = {10: "10min", 60: "1h", 180: "3h", 360: "6h", 720: "12h", 1440: "24h"}
+# AWS stanice párované k riečnym staniciam v rivers.py (najbližšie so
+# žiarením zglo). Pri zmene výberu riek aktualizovať aj tento zoznam.
+PET_MET_STATIONS = {11812, 11813, 11855, 11857, 11858, 11868, 11878, 11880,
+                    11883, 11898, 11934, 11944, 11958, 11968, 11976, 11978,
+                    11993}
+MET_DIR = ROOT / "data" / "rivers" / "met_hourly"
+MET_STATE = ROOT / "data" / "rivers" / "met_state.json"
+MET_COLS = ["hour_utc", "ind_kli", "n_min", "t_c", "rh_pct", "wind_ms",
+            "pressure_hpa", "zglo_wm2", "zglo_n", "sunshine_s", "snow_cm",
+            "soil_moist10_pct", "soil_temp10_c"]
 
 
 def _file_url(local_t: datetime) -> str:
@@ -92,6 +106,7 @@ def collect_aws(hours_back_first_run: int = 24, max_lookback_hours: int = 72) ->
         t += timedelta(minutes=5)
     rows: dict[tuple[str, int], dict] = {}
     weather: dict[int, dict] = {}
+    met_records: dict[tuple[str, int], dict] = {}
     with ThreadPoolExecutor(max_workers=8) as ex:
         for data in ex.map(_fetch_file, times):
             for rec in data:
@@ -99,6 +114,8 @@ def collect_aws(hours_back_first_run: int = 24, max_lookback_hours: int = 72) ->
                     prev = weather.get(int(rec["ind_kli"]))
                     if prev is None or rec["minuta"] > prev["minuta"]:
                         weather[int(rec["ind_kli"])] = rec
+                if int(rec["ind_kli"]) in PET_MET_STATIONS:
+                    met_records[(rec["minuta"], int(rec["ind_kli"]))] = rec
                 if rec.get("zra_uhrn") is None and rec.get("zra_trv") is None:
                     continue
                 key = (rec["minuta"], int(rec["ind_kli"]))
@@ -123,10 +140,107 @@ def collect_aws(hours_back_first_run: int = 24, max_lookback_hours: int = 72) ->
     print(f"[aws] stiahnutých {len(times)} súborov, nových riadkov: {added}, "
           f"posledná minúta: {new['minuta_utc'].max()} UTC")
     try:
+        update_met_hourly(list(met_records.values()))
+    except Exception as e:  # PET vstupy nesmú zhodiť zber zrážok
+        print(f"::warning::met_hourly sa nepodarilo aktualizovať: {e}")
+    try:
         write_weather_json(weather)
     except Exception as e:  # počasie pre dashboard nesmie zhodiť zber zrážok
         print(f"::warning::pocasie-ba.json sa nepodarilo zapísať: {e}")
     return added
+
+def _mean(vals):
+    vals = [float(v) for v in vals if v is not None]
+    return round(sum(vals) / len(vals), 3) if vals else None
+
+
+def aggregate_met_records(records: list[dict]) -> pd.DataFrame:
+    """Minútové AWS záznamy -> hodinové priemery pre PET.
+
+    Hodina je začiatok intervalu v UTC (minuta 07:24 patrí do hodiny
+    07:00). sunshine_s je súčet sekúnd slnečného svitu za spracované
+    minúty; pri vzorkovanom backfille je n_min < 60 a hodnota je
+    úmerne nižšia, preto sa pri výpočte PET preferuje zglo.
+    """
+    groups: dict[tuple[str, int], list[dict]] = {}
+    for rec in records:
+        hour = rec["minuta"][:13] + ":00:00Z"
+        groups.setdefault((hour, int(rec["ind_kli"])), []).append(rec)
+    rows = []
+    for (hour, ind), recs in sorted(groups.items()):
+        rows.append({
+            "hour_utc": hour, "ind_kli": ind, "n_min": len(recs),
+            "t_c": _mean(r.get("t") for r in recs),
+            "rh_pct": _mean(r.get("vlh_rel") for r in recs),
+            "wind_ms": _mean(r.get("vie_pr_rych") for r in recs),
+            "pressure_hpa": _mean(r.get("tlak") for r in recs),
+            "zglo_wm2": _mean(r.get("zglo") for r in recs),
+            "zglo_n": sum(1 for r in recs if r.get("zglo") is not None),
+            "sunshine_s": round(sum(float(r.get("sln_trv") or 0) for r in recs), 1),
+            "snow_cm": _mean(r.get("sneh_pokr") for r in recs),
+            "soil_moist10_pct": _mean(r.get("vlh_pod10") for r in recs),
+            "soil_temp10_c": _mean(r.get("t_pod10") for r in recs),
+        })
+    return pd.DataFrame(rows, columns=MET_COLS)
+
+
+def _merge_met(old: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
+    """Vážené zlúčenie hodinových priemerov podľa počtu minút."""
+    if old.empty:
+        return new
+    merged = pd.concat([old, new], ignore_index=True)
+    out = []
+    mean_cols = ["t_c", "rh_pct", "wind_ms", "pressure_hpa", "snow_cm",
+                 "soil_moist10_pct", "soil_temp10_c"]
+    for (hour, ind), grp in merged.groupby(["hour_utc", "ind_kli"]):
+        if len(grp) == 1:
+            out.append(grp.iloc[0].to_dict())
+            continue
+        row = {"hour_utc": hour, "ind_kli": ind, "n_min": int(grp.n_min.sum())}
+        for col in mean_cols:
+            vals = grp.dropna(subset=[col])
+            row[col] = (round(float((vals[col] * vals.n_min).sum() / vals.n_min.sum()), 3)
+                        if len(vals) else None)
+        zg = grp.dropna(subset=["zglo_wm2"])
+        row["zglo_wm2"] = (round(float((zg.zglo_wm2 * zg.zglo_n).sum() / zg.zglo_n.sum()), 3)
+                           if len(zg) and zg.zglo_n.sum() else None)
+        row["zglo_n"] = int(grp.zglo_n.fillna(0).sum())
+        row["sunshine_s"] = round(float(grp.sunshine_s.fillna(0).sum()), 1)
+        out.append(row)
+    return pd.DataFrame(out, columns=MET_COLS).sort_values(["hour_utc", "ind_kli"])
+
+
+def update_met_hourly(records: list[dict]) -> int:
+    """Doplní hodinové PET vstupy; stav bráni dvojitému započítaniu minút."""
+    if not records:
+        return 0
+    last_done = None
+    if MET_STATE.exists():
+        try:
+            last_done = json.loads(MET_STATE.read_text(encoding="utf-8")).get("last_minute_utc")
+        except Exception:
+            last_done = None
+    if last_done:
+        fresh = [r for r in records if r["minuta"] > last_done]
+    else:
+        # Bez stavu spracovať len posledných 20 minút, aby sa pri strate
+        # stavu nezapočítala celá stiahnutá história druhýkrát.
+        newest = max(r["minuta"] for r in records)
+        cutoff = (pd.Timestamp(newest, tz="UTC") - pd.Timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%S")
+        fresh = [r for r in records if r["minuta"] > cutoff]
+    if not fresh:
+        return 0
+    agg = aggregate_met_records(fresh)
+    MET_DIR.mkdir(parents=True, exist_ok=True)
+    for month, grp in agg.groupby(agg.hour_utc.str[:7]):
+        path = MET_DIR / f"{month}.csv"
+        old = pd.read_csv(path) if path.exists() and path.stat().st_size else pd.DataFrame(columns=MET_COLS)
+        _merge_met(old, grp).to_csv(path, index=False)
+    MET_STATE.parent.mkdir(parents=True, exist_ok=True)
+    MET_STATE.write_text(json.dumps(
+        {"last_minute_utc": max(r["minuta"] for r in fresh)}, indent=1), encoding="utf-8")
+    print(f"[aws] met_hourly: {len(fresh)} minút, {len(agg)} hodinových riadkov")
+    return len(fresh)
 
 
 # Stanice pre kartu počasia v dashboarde. Mlynská dolina (11810) v open

@@ -28,6 +28,7 @@ import pandas as pd
 import requests
 
 import aws_opendata
+import rivers
 from bs4 import BeautifulSoup
 
 URL = "https://www.shmu.sk/sk/?page=838"
@@ -529,6 +530,14 @@ def build_site() -> None:
     except Exception as e:
         print(f"::warning::AWS sekcia sa nepodarila: {e}", file=sys.stderr)
 
+    # stav riek + súvislosť so zrážkami a odparovaním (PET/API)
+    try:
+        rivers_html = rivers.html_section(SITE)
+        if rivers_html:
+            parts.append(rivers_html)
+    except Exception as e:
+        print(f"::warning::sekcia riek sa nepodarila: {e}", file=sys.stderr)
+
     # dlhodobé + mapy
     plist = periods(today)
     daily = load_daily(min(p.start for p in plist), today)
@@ -602,6 +611,10 @@ def main() -> None:
             aws_opendata.collect_aws()
         except Exception as e:
             print(f"::warning::zber z open dát zlyhal: {e}", file=sys.stderr)
+        try:
+            rivers.collect_rivers()
+        except Exception as e:
+            print(f"::warning::zber stavu riek zlyhal: {e}", file=sys.stderr)
     if a.cmd in ("geocode", "run"):
         geocode(a.limit)
     if a.cmd == "rebuild":

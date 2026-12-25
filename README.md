@@ -35,3 +35,59 @@ z [opendata.shmu.sk](https://opendata.shmu.sk) (SHMÚ open data, CC BY 4.0):
 10 min / 1 h / 3 h / 6 h / 12 h / 24 h a intenzitu dažďa pre ~94 AWS
 staníc. Hustá sieť APS2/AHS na open data serveri nie je, preto scraping
 page=838 zostáva ako doplnok. Ak jeden zdroj zlyhá, beh pokračuje s druhým.
+
+## Stav riek a súvislosť so zrážkami a odparovaním
+
+`rivers.py` v tom istom 15-minútovom behu sťahuje vybraných 24 vodomerných
+staníc SHMÚ naprieč povodiami Slovenska (Dunaj, Morava, Váh, Orava, Kysuca,
+Nitra, Hron, Ipeľ, Slaná, Poprad, Hornád, Bodva, Laborec, Latorica, Ondava
+vrátane Miňoviec nad Domašou a Hencoviec pod ňou, Bodrog) z oficiálnych
+detailov staníc `https://www.shmu.sk/sk/?page=765&station_id=...`.
+Zobrazuje hladinu, čas merania, zmeny za 1–72 h, teplotu vody, hranice
+stupňov povodňovej aktivity a prietok z ranného spravodajstva SHMÚ
+(`?page=110`, spravidla 06:00; nie všetky stanice majú Q). Údaje SHMÚ sú
+operatívne a nekorigované; web SHMÚ uvádza, že jeho informácie sú jeho
+duševným vlastníctvom a bez súhlasu sa nemajú reprodukovať inak než pre
+vlastnú potrebu, preto sa ukladajú len hodinové hodnoty vybraných staníc
+s odkazom na pôvodný zdroj. Prekročenie hranice stupňa PA neznamená, že
+stupeň bol vyhlásený.
+
+Retencia (kompaktná, bez 15-minútovej histórie):
+
+* `data/rivers/hourly/YYYY-MM.csv` – hladina o celej hodine (UTC),
+  576 riadkov/deň; detail SHMÚ nesie ~10 dní spätne, takže výpadok behu
+  do 10 dní sa sám doplní.
+* `data/rivers/daily/YYYY.csv` – denný priemer/min/max/posledná hladina.
+* `data/rivers/morning_daily.csv` – ranné H, ΔH, Q a teploty.
+* `data/rivers/met_hourly/YYYY-MM.csv` – hodinové priemery vybraných AWS
+  staníc (teplota, vlhkosť, vietor, tlak, globálne žiarenie, slnečný svit,
+  sneh, pôdna vlhkosť/teplota) z SHMÚ open dát (CC BY 4.0) pre PET.
+* `data/rivers/latest.json`, `analysis.json`, `stations.csv`.
+
+### Metodika súvislosti
+
+Pre každú riečnu stanicu sa zrážky berú ako vážený priemer 8 najbližších
+zrážkomerných staníc z toho istého povodia (max 75 km, váhy `1/(d+5 km)^2`;
+súradnice staníc sú približné podľa obce). Používajú sa priamo nahlásené
+úhrny SHMÚ za 1/3/6/12/24 h v časoch snímok (48/72 h ako reťaz 24h úhrnov),
+pretože hodinové snímky majú pri výpadkoch Actions diery.
+
+Odparovanie sa zohľadňuje potenciálnou evapotranspiráciou **PET** podľa
+FAO-56 Penman-Monteith v hodinovej forme z AWS open dát (teplota, relatívna
+vlhkosť, vietor prepočítaný z predpokladaných 10 m na 2 m, tlak, globálne
+žiarenie `zglo`, resp. slnečný svit). PET je modelový odhad pre referenčný
+porast, nie priame meranie skutočného odparovania; v zime, pri snehu a
+zamrznutej pôde môže byť skutočné odparovanie výrazne nižšie. Záporné
+hodinové ET0 sa pre bilanciu oreže na 0.
+
+Porovnávajú sa štyri prediktory voči následnej zmene hladiny za 3/6/12/24 h:
+samotné zrážky, čistá bilancia **zrážky − PET**, index predchádzajúceho
+nasýtenia **API** zo zrážok a API z čistej bilancie
+(`API_t = P_t + k·API_(t-1)`, polčas útlmu 3 dni; pri snímkach sa API
+aproximuje z kumulatívnych úhrnov 1–24 h a geometrického chvosta).
+Počítajú sa Pearsonove aj Spearmanove korelácie a počet vzoriek `n`.
+Výsledky sú exploračná súvislosť, nie kauzalita: obmedzeniami sú regulované
+toky a manipulácia na vodných dielach, topiaci sa sneh, zamrznutá pôda,
+priestorové rozloženie zrážok, hrubé párovanie povodí, prekrývajúce sa
+okná a krátka história. Dunaj pri Bratislave reaguje najmä na zrážky mimo
+Slovenska, preto je lokálna korelácia očakávane slabá.
