@@ -419,16 +419,29 @@ def haversine_km(lat1, lon1, lat2, lon2) -> float:
     return 6371.0 * math.hypot(x, y)
 
 
+PRECIP_STATION_TYPES = ("APS2", "AWS2")
+# Minimálny podiel celkovej váhy spárovaných zrážkomerov, ktorý musí byť
+# v snímke skutočne dostupný. Pod touto hranicou by vážený priemer stál
+# na príliš malej časti povodia, preto sa vzorka zahodí (NaN).
+MIN_PRECIP_WEIGHT_COVERAGE = 0.5
+
+
 def precip_pairing(stations: pd.DataFrame) -> dict[str, list[dict]]:
     """Pre každú riečnu stanicu 8 najbližších zrážkomerných staníc
     z toho istého povodia (max 75 km), váhy 1/(d+5 km)^2.
+
+    Párujú sa len skutočné zrážkomery APS2/AWS2. Vodomerné AHS stanice
+    v stations.csv síce majú súradnice, ale v novších raw snímkach
+    zrážky nehlásia – keby sa zahrnuli, ich váha by vzorky zbytočne
+    zhadzovala pod prah pokrytia (napr. Miňovce mali n = 0).
 
     Súradnice zrážkomerných staníc v stations.csv sú približné (podľa obce),
     preto sa nepoužíva len jedna najbližšia stanica. Povodie je hrubé
     (napr. celé povodie Bodrogu), nie presné prispievajúce povodie nad
     profilom – metóda je exploračná a zobrazuje sa pri výsledkoch.
     """
-    st = stations.dropna(subset=["lat", "lon"]).copy()
+    st = stations[stations.type.isin(PRECIP_STATION_TYPES)] \
+        .dropna(subset=["lat", "lon"]).copy()
     result = {}
     for sid, name, river, basin, lat, lon, pet_ind in STATIONS:
         cand = st[st.basin == basin].copy()
@@ -441,10 +454,28 @@ def precip_pairing(stations: pd.DataFrame) -> dict[str, list[dict]]:
         weights = 1.0 / (cand.d_km + 5.0) ** 2
         weights = weights / weights.sum()
         result[sid] = [{
-            "station_id": r.station_id, "name": r.name, "basin": r.basin,
+            "station_id": r.station_id, "name": r.name, "type": r.type,
+            "basin": r.basin,
             "distance_km": round(float(r.d_km), 1), "weight": round(float(w), 4),
         } for r, w in zip(cand.itertuples(), weights)]
     return result
+
+
+def weighted_precip(frame: pd.DataFrame, cols: list[str],
+                    weights: np.ndarray) -> pd.Series:
+    """Vážený priemer úhrnov zo spárovaných zrážkomerov.
+
+    Váhy sa renormalizujú podľa staníc, ktoré v danej snímke hodnotu
+    skutočne hlásia (inak by chýbajúca stanica priemer systematicky
+    znižovala). Vzorka sa zahodí, ak dostupná váha klesne pod
+    MIN_PRECIP_WEIGHT_COVERAGE celkovej váhy.
+    """
+    sub = frame.reindex(columns=cols)
+    avail_w = sub.notna().to_numpy(dtype=float) @ weights
+    with np.errstate(invalid="ignore", divide="ignore"):
+        vals = (sub.fillna(0).to_numpy(dtype=float) @ weights) / avail_w
+    vals[avail_w < MIN_PRECIP_WEIGHT_COVERAGE] = np.nan
+    return pd.Series(vals, index=sub.index)
 
 
 def load_precip_snapshots(days: int = 60) -> dict[int, pd.DataFrame]:
@@ -653,26 +684,32 @@ def analyse(history: pd.DataFrame, days: int = 60) -> dict:
         level = (history[history.station_id == sid]
                  .set_index("ts").level_cm.sort_index())
         if len(level) < 48:
-            results.append({"station_id": sid, "stanica": name, "tok": river,
-                            "status": "krátka história hladiny", "n_hodin": int(len(level))})
+            results.append({
+                "station_id": sid, "stanica": name, "tok": river,
+                "status": "krátka história hladiny", "n_hodin": int(len(level)),
+                "dovod": (f"história hladiny má len {len(level)} hodín "
+                          f"(minimum 48), korelácia sa nepočíta (n = 0)"),
+                "najlepsia_kombinacia_uhrny_zrazok": None,
+                "referencna_uhrn_24h_12h": None,
+            })
             continue
         pair = pairing.get(sid, [])
         cols = [p["station_id"] for p in pair if p["station_id"] in precip[24].columns]
         if not cols:
-            results.append({"station_id": sid, "stanica": name, "tok": river,
-                            "status": "bez spárovaných zrážok"})
+            results.append({
+                "station_id": sid, "stanica": name, "tok": river,
+                "status": "bez spárovaných zrážok",
+                "dovod": ("žiadna spárovaná zrážkomerná stanica APS2/AWS2 "
+                          "sa nenachádza v snímkach zrážok (n = 0)"),
+                "najlepsia_kombinacia_uhrny_zrazok": None,
+                "referencna_uhrn_24h_12h": None,
+            })
             continue
         weights = np.array([p["weight"] for p in pair if p["station_id"] in precip[24].columns])
         weights = weights / weights.sum()
 
-        def weighted(frame: pd.DataFrame) -> pd.Series:
-            sub = frame.reindex(columns=cols)
-            avail_w = sub.notna().to_numpy() @ weights
-            vals = pd.Series(sub.fillna(0).to_numpy() @ weights, index=sub.index)
-            vals[avail_w < 0.5] = np.nan
-            return vals
-
-        p_cum = {w: weighted(precip[w]) for w in (1, 3, 6, 12, 24)}
+        p_cum = {w: weighted_precip(precip[w], cols, weights)
+                 for w in (1, 3, 6, 12, 24)}
         if pet_ind not in pet_by_ind:
             m = met[met.ind_kli == pet_ind] if not met.empty else pd.DataFrame()
             _, alat, alon = aws_coords.get(pet_ind, ("", lat, lon))
@@ -713,11 +750,28 @@ def analyse(history: pd.DataFrame, days: int = 60) -> dict:
                                    "odozva_h": resp, **c})
         valid = [c for c in combos if c["spearman"] is not None]
         best = max(valid, key=lambda c: abs(c["spearman"])) if valid else None
+        # Samostatne: korelácia so samotnými úhrnmi zrážok (bez PET/API).
+        precip_only = [c for c in valid if c["prediktor"] == "zrazky"]
+        best_precip = (max(precip_only, key=lambda c: abs(c["spearman"]))
+                       if precip_only else None)
         canonical = [c for c in combos if c["okno_zrazok_h"] == 24 and c["odozva_h"] == 12]
+        ref_precip = next((c for c in canonical if c["prediktor"] == "zrazky"), None)
+        max_n = max((c["n"] for c in combos), default=0)
+        if valid:
+            reason = None
+        elif max_n == 0:
+            reason = ("žiadna platná dvojica úhrn zrážok / zmena hladiny: "
+                      "snímky zrážok alebo história hladiny sa v testovaných "
+                      "oknách neprekrývajú (n = 0)")
+        else:
+            reason = (f"len {max_n} platných párov v najlepšej kombinácii "
+                      f"(minimum 30), korelácia sa nepočíta")
         pet_name, alat, alon = aws_coords.get(pet_ind, ("", np.nan, np.nan))
         results.append({
             "station_id": sid, "stanica": name, "tok": river,
             "status": "ok" if valid else "nedostatok vzoriek",
+            "dovod": reason,
+            "max_n": int(max_n),
             "historia_od": level.index.min().strftime("%Y-%m-%d %H:%M UTC"),
             "historia_do": level.index.max().strftime("%Y-%m-%d %H:%M UTC"),
             "n_hodin_hladiny": int(level.notna().sum()),
@@ -729,6 +783,8 @@ def analyse(history: pd.DataFrame, days: int = 60) -> dict:
                         "pet_priemer_mm_den": (round(float(pet.mean() * 24), 2)
                                                if pet.notna().any() else None)},
             "najlepsia_kombinacia": best,
+            "najlepsia_kombinacia_uhrny_zrazok": best_precip,
+            "referencna_uhrn_24h_12h": ref_precip,
             "referencna_24h_12h": canonical,
             "vsetky_kombinacie": combos,
         })
@@ -744,17 +800,41 @@ def analyse(history: pd.DataFrame, days: int = 60) -> dict:
             "median_spearman": round(float(np.median(vals)), 3) if vals else None,
             "pocet_stanic": len(vals),
         }
+    # Súhrn samotných úhrnov zrážok: referenčná kombinácia (porovnateľná
+    # medzi stanicami) aj najlepšia kombinácia každej stanice (exploračná).
+    def _precip_summary(key: str) -> dict:
+        vals = [r[key]["spearman"] for r in results
+                if r.get(key) and r[key].get("spearman") is not None]
+        return {
+            "median_spearman": round(float(np.median(vals)), 3) if vals else None,
+            "pocet_stanic": len(vals),
+            "pocet_spearman_nad_0_3": int(sum(1 for v in vals if v > 0.3)),
+            "pocet_spearman_nad_0_5": int(sum(1 for v in vals if v > 0.5)),
+        }
+
+    precip_summary = {
+        "referencna_uhrn_24h_12h": _precip_summary("referencna_uhrn_24h_12h"),
+        "najlepsia_kombinacia": _precip_summary("najlepsia_kombinacia_uhrny_zrazok"),
+        "pocet_stanic_s_platnou_korelaciou": int(sum(
+            1 for r in results if r.get("najlepsia_kombinacia_uhrny_zrazok"))),
+        "pocet_stanic_celkom": len(results),
+    }
     return {
         "status": "ok",
         "aktualizovane": pd.Timestamp.now(tz=TZ).strftime("%d.%m.%Y %H:%M"),
         "metodika": {
-            "zrazky": "vážený priemer 8 najbližších zrážkomerných staníc z povodia (max 75 km), váhy 1/(d+5)^2; súradnice staníc sú približné",
+            "zrazky": ("vážený priemer 8 najbližších zrážkomerných staníc APS2/AWS2 "
+                       "z povodia (max 75 km; vodomerné AHS sa nepárujú, zrážky "
+                       "nehlásia), váhy 1/(d+5)^2 renormalizované podľa dostupných "
+                       f"staníc; vzorka sa zahodí pri dostupnej váhe pod "
+                       f"{MIN_PRECIP_WEIGHT_COVERAGE:.0%}; súradnice staníc sú približné"),
             "pet": "FAO-56 Penman-Monteith (hodinová forma) z AWS open dát: teplota, vlhkosť, vietor, tlak, globálne žiarenie resp. slnečný svit; modelový odhad, nie meranie",
             "api": f"API_t = P_t + k·API_(t-1), polčas útlmu {API_HALF_LIFE_H:.0f} h; variant z čistej bilancie používa max(zrážky−PET, 0)",
             "korelacie": "Pearson aj Spearman; prediktor za okno 1–72 h (1–24 h priamo nahlásené SHMÚ úhrny v časoch snímok, 48/72 h reťaz 24h úhrnov), odozva = zmena hladiny za nasledujúcich 3–24 h; n sú snímky s prekrývajúcimi sa oknami, nie nezávislé udalosti",
             "obmedzenia": "exploračná súvislosť, nie kauzalita; regulované toky a manipulácia na VD, topiaci sa sneh a zamrznutá pôda, priestorové rozloženie zrážok mimo spárovaných staníc, veľké povodia (Dunaj) reagujú na zrážky ďaleko mimo Slovenska, krátka história",
         },
         "suhrn_referencne_24h_12h": summary,
+        "suhrn_uhrny_zrazok": precip_summary,
         "stanice": results,
     }
 
@@ -819,6 +899,52 @@ def html_section(site_dir: Path) -> str:
              "<th>Povodňová aktivita (hranice 1./2./3.)</th></tr>"
              + "".join(rows) + "</table>")
 
+    labels = {"zrazky": "samotné úhrny zrážok",
+              "zrazky_minus_pet": "zrážky − PET",
+              "api_zrazky": "API zo zrážok",
+              "api_cista_bilancia": "API z čistej bilancie"}
+
+    def _reason(r: dict) -> str:
+        return html.escape(r.get("dovod") or r.get("status", "nedostatok dát"))
+
+    # Samostatná tabuľka: korelácia so samotnými úhrnmi zrážok.
+    precip_rows = []
+    for r in analysis.get("stanice", []):
+        best_p = r.get("najlepsia_kombinacia_uhrny_zrazok")
+        ref_p = r.get("referencna_uhrn_24h_12h") or {}
+        if best_p:
+            precip_rows.append(
+                "<tr>"
+                f'<td>{html.escape(r["stanica"])} – {html.escape(r["tok"])}</td>'
+                f'<td>úhrn {best_p["okno_zrazok_h"]} h → Δ {best_p["odozva_h"]} h</td>'
+                f'<td>{_fmt(best_p["spearman"], 2)}</td>'
+                f'<td>{_fmt(best_p["pearson"], 2)}</td><td>{best_p["n"]}</td>'
+                f'<td>{_fmt(ref_p.get("spearman"), 2)}</td>'
+                f'<td>{_fmt(ref_p.get("pearson"), 2)}</td>'
+                f'<td>{ref_p.get("n", "–")}</td></tr>')
+        else:
+            precip_rows.append(
+                f'<tr><td>{html.escape(r["stanica"])} – {html.escape(r["tok"])}</td>'
+                f'<td colspan="7">{_reason(r)}</td></tr>')
+    ps = analysis.get("suhrn_uhrny_zrazok", {})
+    ps_ref = ps.get("referencna_uhrn_24h_12h", {})
+    ps_best = ps.get("najlepsia_kombinacia", {})
+    precip_summary_txt = (
+        f'Platnú koreláciu so samotnými úhrnmi má '
+        f'{ps.get("pocet_stanic_s_platnou_korelaciou", "–")} z '
+        f'{ps.get("pocet_stanic_celkom", "–")} staníc. '
+        f'Referenčná kombinácia úhrn 24 h → Δ 12 h: medián Spearman '
+        f'{_fmt(ps_ref.get("median_spearman"), 2)} '
+        f'({ps_ref.get("pocet_stanic", "–")} staníc, '
+        f'z toho {ps_ref.get("pocet_spearman_nad_0_3", "–")} nad 0,3 a '
+        f'{ps_ref.get("pocet_spearman_nad_0_5", "–")} nad 0,5). '
+        f'Najlepšia kombinácia každej stanice: medián Spearman '
+        f'{_fmt(ps_best.get("median_spearman"), 2)} '
+        f'({ps_best.get("pocet_stanic", "–")} staníc, '
+        f'z toho {ps_best.get("pocet_spearman_nad_0_3", "–")} nad 0,3 a '
+        f'{ps_best.get("pocet_spearman_nad_0_5", "–")} nad 0,5) – '
+        f'táto hodnota je výberom najlepšieho okna nadhodnotená.')
+
     corr_rows = []
     for r in analysis.get("stanice", []):
         best = r.get("najlepsia_kombinacia")
@@ -827,7 +953,7 @@ def html_section(site_dir: Path) -> str:
             corr_rows.append(
                 "<tr>"
                 f'<td>{html.escape(r["stanica"])} – {html.escape(r["tok"])}</td>'
-                f'<td>{html.escape(best["prediktor"])}</td>'
+                f'<td>{html.escape(labels.get(best["prediktor"], best["prediktor"]))}</td>'
                 f'<td>{best["okno_zrazok_h"]} h → Δ {best["odozva_h"]} h</td>'
                 f'<td>{_fmt(best["spearman"], 2)}</td><td>{_fmt(best["pearson"], 2)}</td>'
                 f'<td>{best["n"]}</td>'
@@ -837,10 +963,8 @@ def html_section(site_dir: Path) -> str:
         else:
             corr_rows.append(
                 f'<tr><td>{html.escape(r["stanica"])} – {html.escape(r["tok"])}</td>'
-                f'<td colspan="6">{html.escape(r.get("status", "nedostatok dát"))}</td></tr>')
+                f'<td colspan="6">{_reason(r)}</td></tr>')
     summary = analysis.get("suhrn_referencne_24h_12h", {})
-    labels = {"zrazky": "zrážky", "zrazky_minus_pet": "zrážky − PET",
-              "api_zrazky": "API zo zrážok", "api_cista_bilancia": "API z čistej bilancie"}
     summary_txt = "; ".join(
         f'{labels.get(k, k)}: medián Spearman {_fmt(v.get("median_spearman"), 2)} '
         f'({v.get("pocet_stanic")} staníc)' for k, v in summary.items())
@@ -862,6 +986,26 @@ Zdroj: <a href="{latest["zdroj_url"]}">SHMÚ – vodomerné stanice</a>.</p>
 <h1>🌊 Rieky, zrážky a odparovanie</h1>
 <p><a href="index.html">← späť na zrážky</a></p>
 {body}
+<h2>Korelácia s úhrnmi zrážok</h2>
+<p>Pre každú stanicu je uvedená najlepšia kombinácia <b>samotného úhrnu
+zrážok</b> (okno 1/3/6/12/24/48/72 h) voči následnej zmene hladiny
+(Δ 3/6/12/24 h) a zároveň rovnaká referenčná kombinácia
+<b>úhrn 24 h → Δ 12 h</b> pre všetky stanice, aby sa dali porovnávať
+bez výberu najpriaznivejšieho okna. Zrážky sú vážený priemer
+8 najbližších zrážkomerných staníc APS2/AWS2 z povodia; váhy sa
+renormalizujú podľa dostupných staníc a vzorka sa zahodí, ak dostupná
+váha klesne pod 50 %.</p>
+<p>{html.escape(precip_summary_txt)}</p>
+<div style="overflow-x:auto"><table>
+<tr><th>Stanica</th><th>Najlepší úhrn → odozva</th><th>Spearman</th>
+<th>Pearson</th><th>n</th><th>Referenčný 24 h → Δ 12 h: Spearman</th>
+<th>Pearson</th><th>n</th></tr>
+{''.join(precip_rows)}</table></div>
+<p>Ide o <b>exploračnú súvislosť, nie dôkaz kauzality</b>: okná sa
+prekrývajú, n nie sú nezávislé povodňové udalosti, história je zatiaľ
+krátka a zimná a vzťah prekrýva regulácia tokov, manipulácia na vodných
+dielach, topiaci sa sneh a zamrznutá pôda. Veľké toky (Dunaj) reagujú
+najmä na zrážky mimo Slovenska.</p>
 <h2>Súvislosť so zrážkami a odparovaním</h2>
 <p>Pre každú stanicu sa porovnáva následná zmena hladiny so štyrmi prediktormi:
 samotné zrážky, čistá bilancia <b>zrážky − PET</b>, index predchádzajúceho
@@ -882,7 +1026,8 @@ so zrážkami prekrývajú.</p>
 testovaných okien; pri mnohých kombináciách a krátkej histórii ide o
 exploračný výsledok, nie dôkaz kauzality. n sú časy zrážkových snímok
 s prekrývajúcimi sa oknami, nie nezávislé povodňové udalosti.
-Zrážky sú vážený priemer 8 najbližších zrážkomerných staníc z povodia;
+Zrážky sú vážený priemer 8 najbližších zrážkomerných staníc APS2/AWS2
+z povodia (vodomerné AHS sa nepárujú, zrážky nehlásia);
 veľké toky (Dunaj) reagujú najmä na zrážky mimo Slovenska.</p>
 <p>Metodika a všetky kombinácie: <a href="data/rivers_analysis.json">analysis.json</a>.</p>
 """

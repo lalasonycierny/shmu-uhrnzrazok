@@ -67,8 +67,11 @@ Retencia (kompaktná, bez 15-minútovej histórie):
 ### Metodika súvislosti
 
 Pre každú riečnu stanicu sa zrážky berú ako vážený priemer 8 najbližších
-zrážkomerných staníc z toho istého povodia (max 75 km, váhy `1/(d+5 km)^2`;
-súradnice staníc sú približné podľa obce). Používajú sa priamo nahlásené
+zrážkomerných staníc APS2/AWS2 z toho istého povodia (max 75 km, váhy
+`1/(d+5 km)^2`; vodomerné AHS stanice sa nepárujú, pretože v snímkach
+zrážky nehlásia; súradnice staníc sú približné podľa obce). Váhy sa
+renormalizujú podľa staníc dostupných v danej snímke a vzorka sa zahodí,
+ak dostupná váha klesne pod 50 %. Používajú sa priamo nahlásené
 úhrny SHMÚ za 1/3/6/12/24 h v časoch snímok (48/72 h ako reťaz 24h úhrnov),
 pretože hodinové snímky majú pri výpadkoch Actions diery.
 
@@ -86,6 +89,11 @@ nasýtenia **API** zo zrážok a API z čistej bilancie
 (`API_t = P_t + k·API_(t-1)`, polčas útlmu 3 dni; pri snímkach sa API
 aproximuje z kumulatívnych úhrnov 1–24 h a geometrického chvosta).
 Počítajú sa Pearsonove aj Spearmanove korelácie a počet vzoriek `n`.
+Stránka `rieky.html` má navyše samostatnú tabuľku „Korelácia s úhrnmi
+zrážok“: pre každú stanicu najlepšiu kombináciu samotného úhrnu
+(1/3/6/12/24/48/72 h → Δ 3/6/12/24 h) aj porovnateľnú referenčnú
+kombináciu úhrn 24 h → Δ 12 h, vrátane mediánu cez stanice a počtu
+staníc so Spearman nad 0,3 a 0,5.
 Výsledky sú exploračná súvislosť, nie kauzalita: obmedzeniami sú regulované
 toky a manipulácia na vodných dielach, topiaci sa sneh, zamrznutá pôda,
 priestorové rozloženie zrážok, hrubé párovanie povodí, prekrývajúce sa

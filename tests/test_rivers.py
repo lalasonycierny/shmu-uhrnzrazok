@@ -1,5 +1,6 @@
 import math
 
+import numpy as np
 import pandas as pd
 
 import aws_opendata
@@ -88,3 +89,34 @@ def test_met_aggregation_and_merge():
     assert agg.iloc[0]["t_c"] == 5.0 and agg.iloc[0]["n_min"] == 2
     merged = aws_opendata._merge_met(agg, agg.assign(n_min=2, t_c=7.0))
     assert merged.iloc[0]["n_min"] == 4 and merged.iloc[0]["t_c"] == 6.0
+
+
+def test_precip_pairing_only_aps_aws_not_ahs():
+    # AHS vodomerná stanica priamo pri profile nesmie do párovania vstúpiť,
+    # aj keď je najbližšia – zrážky v snímkach nehlási.
+    stations = pd.DataFrame([
+        {"station_id": "AHS9603", "name": "Miňovce – Ondava", "type": "AHS",
+         "basin": "Bodrog", "lat": 49.13, "lon": 21.65},
+        {"station_id": "APS210001", "name": "Blízka APS", "type": "APS2",
+         "basin": "Bodrog", "lat": 49.14, "lon": 21.66},
+        {"station_id": "AWS211001", "name": "Blízka AWS", "type": "AWS2",
+         "basin": "Bodrog", "lat": 49.15, "lon": 21.67},
+    ])
+    pairing = rivers.precip_pairing(stations)
+    for pair in pairing.values():
+        assert pair, "párovanie nesmie byť prázdne"
+        assert all(p["type"] in ("APS2", "AWS2") for p in pair)
+        assert all(not p["station_id"].startswith("AHS") for p in pair)
+
+
+def test_weighted_precip_renormalizes_available_weights():
+    frame = pd.DataFrame({
+        "A": [10.0, 10.0, np.nan],
+        "B": [20.0, np.nan, np.nan],
+        "C": [30.0, np.nan, 30.0],
+    })
+    weights = np.array([0.6, 0.2, 0.2])
+    out = rivers.weighted_precip(frame, ["A", "B", "C"], weights)
+    assert out.iloc[0] == 16.0            # všetky dostupné
+    assert out.iloc[1] == 10.0            # renormalizácia: len A (60 % váhy)
+    assert np.isnan(out.iloc[2])          # len C = 20 % váhy < 50 % prah
