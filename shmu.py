@@ -67,7 +67,7 @@ def fetch_html(retries: int = 3) -> bytes:
         except requests.RequestException as e:
             print(f"[fetch] pokus {i + 1} zlyhal: {e}", file=sys.stderr)
             time.sleep(5 * (i + 1))
-    raise SystemExit("Stránku SHMÚ sa nepodarilo stiahnuť.")
+    raise RuntimeError("Stránku SHMÚ sa nepodarilo stiahnuť.")
 
 
 def _num(txt: str) -> float:
@@ -124,7 +124,7 @@ def parse(html: bytes, now_utc: pd.Timestamp | None = None) -> pd.DataFrame:
             })
     df = pd.DataFrame(rows)
     if df.empty:
-        raise SystemExit("Parser nenašiel žiadne stanice – zmenila sa štruktúra stránky?")
+        raise RuntimeError("Parser nenašiel žiadne stanice – zmenila sa štruktúra stránky?")
     return df.dropna(subset=["ts"]).drop_duplicates("station_id")
 
 
